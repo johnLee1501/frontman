@@ -35,6 +35,7 @@ defmodule FrontmanServer.Tasks do
     deps: [
       FrontmanServer,
       FrontmanServer.Accounts,
+      FrontmanServer.Billing,
       FrontmanServer.Providers
     ],
     exports: @exports
@@ -43,6 +44,7 @@ defmodule FrontmanServer.Tasks do
 
   alias FrontmanServer.Accounts
   alias FrontmanServer.Accounts.Scope
+  alias FrontmanServer.Billing
   alias FrontmanServer.Repo
 
   alias FrontmanServer.Tasks.{
@@ -504,26 +506,32 @@ defmodule FrontmanServer.Tasks do
   def submit_user_message(scope, task_id, content_blocks, execution) do
     interaction = Interaction.UserMessage.new(content_blocks)
 
-    case Repo.transact(fn -> insert_user_turn(scope, task_id, interaction) end) do
-      {:ok, {schema, interaction, turn_number}} ->
-        broadcast_task(schema.id, {:interaction, interaction, turn_number})
+    with :ok <- guard_billing_access(scope) do
+      case Repo.transact(fn -> insert_user_turn(scope, task_id, interaction) end) do
+        {:ok, {schema, interaction, turn_number}} ->
+          broadcast_task(schema.id, {:interaction, interaction, turn_number})
 
-        run_task_execution(scope, task_id, execution, turn_number)
+          run_task_execution(scope, task_id, execution, turn_number)
 
-        case {turn_number, interaction.messages} do
-          {1, [_ | _] = messages} ->
-            GenerateTitle.new_job(scope, task_id, Enum.join(messages, "\n"), execution.model)
-            |> Oban.insert()
+          case {turn_number, interaction.messages} do
+            {1, [_ | _] = messages} ->
+              GenerateTitle.new_job(scope, task_id, Enum.join(messages, "\n"), execution.model)
+              |> Oban.insert()
 
-          _ ->
-            :ok
-        end
+            _ ->
+              :ok
+          end
 
-        {:ok, interaction, turn_number}
+          {:ok, interaction, turn_number}
 
-      {:error, reason} ->
-        {:error, reason}
+        {:error, reason} ->
+          {:error, reason}
+      end
     end
+  end
+
+  defp guard_billing_access(scope) do
+    if Billing.access_allowed?(scope), do: :ok, else: {:error, :billing_inactive}
   end
 
   defp insert_user_turn(scope, task_id, interaction) do
@@ -680,7 +688,8 @@ defmodule FrontmanServer.Tasks do
 
   @doc "Records a retry request and starts execution."
   def retry_execution(scope, task_id, retried_error_id, execution) do
-    with {:ok, schema} <- get_task_by_id(scope, task_id),
+    with :ok <- guard_billing_access(scope),
+         {:ok, schema} <- get_task_by_id(scope, task_id),
          rows = load_interaction_rows(task_id),
          {:ok, turn_number} <- retry_turn_number(task_id, retried_error_id),
          :ok <- ensure_latest_retry_turn(turn_number, rows),
@@ -708,7 +717,8 @@ defmodule FrontmanServer.Tasks do
 
   @doc "Resumes execution for the active agent run."
   def resume_execution(scope, task_id, execution) do
-    case get_task(scope, task_id) do
+    with :ok <- guard_billing_access(scope) do
+      case get_task(scope, task_id) do
       {:ok, task} ->
         rows = load_interaction_rows(task_id)
 
@@ -731,6 +741,7 @@ defmodule FrontmanServer.Tasks do
 
       {:error, :not_found} ->
         {:error, :not_found}
+      end
     end
   end
 

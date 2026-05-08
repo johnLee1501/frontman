@@ -163,6 +163,9 @@ defmodule FrontmanServer.Tasks.Execution do
   def error_message(%Scope{}, :registration_timeout),
     do: "Agent failed to start. Please try again."
 
+  def error_message(%Scope{}, :billing_inactive),
+    do: "Finish billing setup to start using Frontman."
+
   def error_message(%Scope{}, reason),
     do: inspect(reason)
 end

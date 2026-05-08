@@ -12,6 +12,7 @@ defmodule FrontmanServer.Tasks.Execution.ErrorPropagationTest do
 
   use FrontmanServer.ExecutionCase
 
+  import FrontmanServer.BillingFixtures
   import FrontmanServer.Test.Fixtures.Accounts
   import FrontmanServer.Test.Fixtures.Tasks
 
@@ -26,6 +27,7 @@ defmodule FrontmanServer.Tasks.Execution.ErrorPropagationTest do
       on_exit(fn -> Sandbox.stop_owner(pid) end)
 
       scope = user_scope_fixture()
+      subscription_for_scope_fixture(scope)
       task_id = task_with_pubsub_fixture(scope, framework: "nextjs").id
 
       {:ok, task_id: task_id, scope: scope}

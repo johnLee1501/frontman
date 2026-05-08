@@ -153,6 +153,7 @@ defmodule FrontmanServerWeb.TaskChannelTest do
 
   describe "session/prompt" do
     setup %{scope: scope} do
+      FrontmanServer.BillingFixtures.ensure_subscription_for_scope_fixture(scope)
       {socket, task_id} = join_task_channel(scope)
       {:ok, socket: socket, task_id: task_id}
     end
@@ -199,6 +200,34 @@ defmodule FrontmanServerWeb.TaskChannelTest do
       )
 
       assert_agent_turn_complete(task_id)
+    end
+  end
+
+  describe "session/prompt billing access" do
+    test "rejects inactive billing before persisting prompt or enqueuing title generation", %{
+      scope: scope
+    } do
+      task_id = Ecto.UUID.generate()
+      {:ok, ^task_id} = Tasks.create_task(scope, task_id, "nextjs")
+
+      {:ok, _reply, socket} =
+        UserSocket
+        |> socket("user_id", %{scope: scope})
+        |> subscribe_and_join("task:#{task_id}", %{})
+
+      complete_mcp_handshake(socket)
+
+      ref = push(socket, "acp:message", build_prompt_request(id: 42))
+
+      assert_reply(ref, :ok, %{
+        "acp:message" => %{
+          "error" => %{"message" => "Finish billing setup to start using Frontman."}
+        }
+      })
+
+      {:ok, task} = Tasks.get_task(scope, task_id)
+      assert task.interactions == []
+      refute_enqueued(worker: GenerateTitle, args: %{task_id: task_id})
     end
   end
 
@@ -822,6 +851,7 @@ defmodule FrontmanServerWeb.TaskChannelTest do
       # 2. MCP init completes, storing tools in socket assigns
       # 3. Queued prompt is processed with the loaded MCP tools
 
+      FrontmanServer.BillingFixtures.ensure_subscription_for_scope_fixture(scope)
       {socket, _task_id} = join_task_channel(scope)
 
       # MCP init has started - we receive the initialize request
@@ -912,6 +942,8 @@ defmodule FrontmanServerWeb.TaskChannelTest do
       socket: socket,
       task_id: task_id
     } do
+      stub_llm_response({:delay, "Too late", 250})
+
       :sys.replace_state(socket.channel_pid, fn state ->
         put_in(state.assigns[:pending_prompt], %{
           turn_number: 1,
