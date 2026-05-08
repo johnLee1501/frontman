@@ -15,6 +15,11 @@ defmodule FrontmanServer.Tasks.Execution do
   """
 
   alias FrontmanServer.Accounts.Scope
+  alias FrontmanServer.Billing
+  alias FrontmanServer.Billing.Subscription
+  alias FrontmanServer.Frameworks
+  alias FrontmanServer.Image
+  alias FrontmanServer.Observability.TelemetryEvents
   alias FrontmanServer.Providers
   alias FrontmanServer.Tasks.Execution.{Prompts, RootAgent}
   alias FrontmanServer.Tasks.{Interaction, InteractionSchema, TaskSchema}
@@ -163,8 +168,12 @@ defmodule FrontmanServer.Tasks.Execution do
   def error_message(%Scope{}, :registration_timeout),
     do: "Agent failed to start. Please try again."
 
-  def error_message(%Scope{}, :billing_inactive),
-    do: "Finish billing setup to start using Frontman."
+  def error_message(%Scope{} = scope, :billing_inactive) do
+    case Billing.get_current_subscription(scope) do
+      nil -> "Finish billing setup to start using Frontman."
+      %Subscription{} -> "Your Frontman access has ended. Start a subscription to continue."
+    end
+  end
 
   def error_message(%Scope{}, reason),
     do: inspect(reason)

@@ -531,7 +531,7 @@ defmodule FrontmanServer.Tasks do
   end
 
   defp guard_billing_access(scope) do
-    if Billing.access_allowed?(scope), do: :ok, else: {:error, :billing_inactive}
+    if Billing.allow_access?(scope), do: :ok, else: {:error, :billing_inactive}
   end
 
   defp insert_user_turn(scope, task_id, interaction) do
