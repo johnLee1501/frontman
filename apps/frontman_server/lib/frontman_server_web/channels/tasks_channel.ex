@@ -18,8 +18,11 @@ defmodule FrontmanServerWeb.TasksChannel do
 
   alias AgentClientProtocol, as: ACP
   alias FrontmanServer.Accounts.Scope
+  alias FrontmanServer.Billing
+  alias FrontmanServer.Frameworks
   alias FrontmanServer.Providers
   alias FrontmanServer.Tasks
+  alias FrontmanServer.Tasks.Execution
   alias FrontmanServerWeb.ACPHistory
 
   @acp_protocol_version ACP.protocol_version()
@@ -27,6 +30,7 @@ defmodule FrontmanServerWeb.TasksChannel do
   @acp_config_updated ACP.event_config_options_updated()
   @acp_list_sessions ACP.event_list_sessions()
   @acp_delete_session ACP.event_delete_session()
+  @billing_status_updated "billing_status_updated"
   @acp_method_initialize ACP.method_initialize()
   @acp_method_session_new ACP.method_session_new()
   @acp_method_session_load ACP.method_session_load()
@@ -42,6 +46,11 @@ defmodule FrontmanServerWeb.TasksChannel do
       Phoenix.PubSub.subscribe(
         FrontmanServer.PubSub,
         Providers.config_pubsub_topic(user_id)
+      )
+
+      Phoenix.PubSub.subscribe(
+        FrontmanServer.PubSub,
+        Billing.status_topic(user_id)
       )
 
       socket = assign(socket, :acp_initialized, false)
@@ -113,6 +122,8 @@ defmodule FrontmanServerWeb.TasksChannel do
       ACP.build_config_options_updated_payload(current_config_options(socket))
     )
 
+    push(socket, @billing_status_updated, Billing.status(socket.assigns.scope))
+
     push_response(socket, id, ACP.build_initialize_result())
   end
 
@@ -140,7 +151,9 @@ defmodule FrontmanServerWeb.TasksChannel do
     with :ok <- validate_uuid_format(session_id),
          raw_framework when is_binary(raw_framework) <-
            extract_framework(socket.assigns[:acp_client_info]),
-         {:ok, %Tasks.TaskSchema{id: ^session_id}} <-
+         _fw = Frameworks.from_string(raw_framework),
+         :ok <- guard_billing_access(socket.assigns.scope),
+         {:ok, ^session_id} <-
            Tasks.create_task(
              socket.assigns.scope,
              session_id,
@@ -162,6 +175,10 @@ defmodule FrontmanServerWeb.TasksChannel do
 
       nil ->
         push_error(socket, id, JsonRpc.error_invalid_params(), "Missing framework in clientInfo")
+
+      {:error, :billing_inactive} ->
+        message = Execution.error_message(socket.assigns.scope, :billing_inactive)
+        push_error(socket, id, -32_000, message)
 
       {:error, _changeset} ->
         push_error(socket, id, JsonRpc.error_invalid_params(), "Failed to create session")
@@ -218,6 +235,12 @@ defmodule FrontmanServerWeb.TasksChannel do
     {:noreply, socket}
   end
 
+  def handle_info(:billing_status_changed, socket) do
+    push(socket, @billing_status_updated, Billing.status(socket.assigns.scope))
+
+    {:noreply, socket}
+  end
+
   defp current_config_options(socket) do
     socket.assigns.scope
     |> Providers.model_config_data()
@@ -239,6 +262,9 @@ defmodule FrontmanServerWeb.TasksChannel do
     Providers.extract_env_keys(meta)
   end
 
+  defp guard_billing_access(scope) do
+    if Billing.allow_access?(scope), do: :ok, else: {:error, :billing_inactive}
+  end
   defp extract_env_api_keys(_), do: %{}
 
   # Parse errors

@@ -184,9 +184,6 @@ module Actions = {
   let openSettingsModalOnBilling = () => setSettingsModalTab(Some(Client__State__Types.Billing))
   let closeSettingsModal = () => setSettingsModalTab(None)
 
-  let startBillingCheckout = (~interval) =>
-    Client__State__Store.dispatch(StartBillingCheckout(interval))
-
   // API key settings action creators
   let fetchApiKeySettings = () => Client__State__Store.dispatch(FetchApiKeySettings)
 
