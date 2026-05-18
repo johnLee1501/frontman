@@ -41,7 +41,20 @@ let make = (~apiBaseUrl: string) => {
   let hasProviderConfigured = Client__State.useSelector(
     Client__State.Selectors.hasAnyProviderConfigured,
   )
+  let billingStatus = Client__State.useSelector(Client__State.Selectors.billingStatus)
   let appAccessAllowed = Client__State.useSelector(Client__State.Selectors.billingAccessAllowed)
+
+  React.useEffect1(() => {
+    switch billingStatus {
+    | Client__Billing.Loaded(status) =>
+      switch Client__Billing.isAccessAllowed(status) {
+      | true => ()
+      | false => Client__State.Actions.openSettingsModalOnBilling()
+      }
+    | Client__Billing.NotLoaded | Client__Billing.Loading | Client__Billing.Error(_) => ()
+    }
+    None
+  }, [billingStatus])
 
   // Trigger post-signup celebration only after billing allows app access.
   React.useEffect3(() => {
