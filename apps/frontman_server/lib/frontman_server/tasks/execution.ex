@@ -18,7 +18,6 @@ defmodule FrontmanServer.Tasks.Execution do
   alias FrontmanServer.Billing
   alias FrontmanServer.Billing.Subscription
   alias FrontmanServer.Frameworks
-  alias FrontmanServer.Image
   alias FrontmanServer.Observability.TelemetryEvents
   alias FrontmanServer.Providers
   alias FrontmanServer.Tasks.Execution.{Prompts, RootAgent}

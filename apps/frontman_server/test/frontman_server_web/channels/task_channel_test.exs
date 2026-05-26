@@ -9,10 +9,10 @@ defmodule FrontmanServerWeb.TaskChannelTest do
 
   alias AgentClientProtocol.Content.{ContentItem, TextBlock}
   alias FrontmanServer.Tasks
+  alias FrontmanServer.Tasks.ExecutionEvent
+  alias FrontmanServer.Test.Fixtures.LLMProvider
   alias FrontmanServer.Workers.GenerateTitle
   alias FrontmanServerWeb.UserSocket
-
-  alias FrontmanServer.Tasks.ExecutionEvent
 
   # --- Execution event builders (domain events from SwarmDispatcher) ---
 
@@ -919,7 +919,7 @@ defmodule FrontmanServerWeb.TaskChannelTest do
       socket: socket,
       task_id: task_id
     } do
-      stub_llm_response({:delay, "Too late", 250})
+      LLMProvider.stub_llm_response({:delay, "Too late", 250})
 
       :sys.replace_state(socket.channel_pid, fn state ->
         put_in(state.assigns[:pending_prompt], %{
@@ -1032,6 +1032,7 @@ defmodule FrontmanServerWeb.TaskChannelTest do
 
   describe "reconnect re-executes unresolved tool calls" do
     setup %{scope: scope} do
+      FrontmanServer.BillingFixtures.allow_access_for_scope_fixture(scope)
       task_id = task_fixture(scope)
 
       tool_call_id = "tc_question_#{System.unique_integer([:positive])}"
@@ -1370,6 +1371,7 @@ defmodule FrontmanServerWeb.TaskChannelTest do
 
   describe "retry flow" do
     setup %{scope: scope} do
+      FrontmanServer.BillingFixtures.allow_access_for_scope_fixture(scope)
       {socket, task_id} = join_task_channel(scope)
       complete_mcp_handshake(socket)
       {:ok, socket: socket, task_id: task_id}
