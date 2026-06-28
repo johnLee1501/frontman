@@ -34,6 +34,7 @@ defmodule FrontmanServer.Tasks do
       FrontmanServer,
       FrontmanServer.Accounts,
       FrontmanServer.Providers,
+      FrontmanServer.Skills,
       ModelContextProtocol
     ],
     exports: @exports
@@ -42,6 +43,7 @@ defmodule FrontmanServer.Tasks do
   alias FrontmanServer.Accounts.Scope
   alias FrontmanServer.Observability.SentryContext
   alias FrontmanServer.Repo
+  alias FrontmanServer.Skills
 
   alias FrontmanServer.Tasks.{
     Execution,
@@ -58,7 +60,7 @@ defmodule FrontmanServer.Tasks do
   @task_scoped_interaction_types Interaction.task_scoped_types()
   @agent_run_starter_interaction_types [:user_message, :agent_retry]
   @agent_run_terminal_interaction_types [:agent_completed, :agent_error, :agent_paused]
-  @agent_run_interaction_types [:agent_response, :tool_call, :tool_result]
+  @agent_run_interaction_types [:agent_response, :skill_used, :tool_call, :tool_result]
 
   # --- Authorization Helpers ---
 
@@ -499,13 +501,21 @@ defmodule FrontmanServer.Tasks do
           model: model,
           mcp_tools: mcp_tools,
           project_traits: project_traits
-        }
+        } = arguments
       )
       when is_binary(task_id) and is_binary(model) and model != "" and is_list(mcp_tools) and
              is_list(project_traits) do
+    selected_server_skill_id = Map.get(arguments, :selected_server_skill_id)
+
     with {:ok, user_message_interaction} <- Interaction.UserMessage.build(content_blocks, model),
+         {:ok, selected_skill} <- Skills.get_by_id(scope, selected_server_skill_id),
          {:ok, {task_schema, turn_number}} <-
-           insert_user_turn_for_locked_task(scope, task_id, user_message_interaction) do
+           insert_user_turn_for_locked_task(
+             scope,
+             task_id,
+             user_message_interaction,
+             selected_skill
+           ) do
       _ =
         run_execution(scope, task_schema, turn_number, %{
           model: model,
@@ -524,6 +534,9 @@ defmodule FrontmanServer.Tasks do
       end
 
       {:ok, user_message_interaction, turn_number}
+    else
+      {:error, :not_found} -> {:error, :skill_not_found}
+      error -> error
     end
   end
 
@@ -531,10 +544,20 @@ defmodule FrontmanServer.Tasks do
     {:error, :missing_model}
   end
 
-  defp insert_user_turn_for_locked_task(%Scope{} = scope, task_id, user_message_interaction) do
+  defp insert_user_turn_for_locked_task(
+         %Scope{} = scope,
+         task_id,
+         user_message_interaction,
+         selected_skill
+       ) do
     Repo.transact(fn ->
       with %TaskSchema{} = task_schema <- get_task_by_id_for_update(scope, task_id),
-           {:ok, turn_number} <- insert_user_turn_if_idle(task_schema, user_message_interaction) do
+           {:ok, turn_number} <-
+             insert_user_turn_if_idle(
+               task_schema,
+               user_message_interaction,
+               selected_skill
+             ) do
         {:ok, {task_schema, turn_number}}
       else
         nil -> {:error, :not_found}
@@ -543,14 +566,19 @@ defmodule FrontmanServer.Tasks do
     end)
   end
 
-  defp insert_user_turn_if_idle(%TaskSchema{} = task_schema, interaction) do
+  defp insert_user_turn_if_idle(%TaskSchema{} = task_schema, interaction, selected_skill) do
     rows = load_interaction_rows(task_schema.id)
 
     case active_agent_run_turn_number(rows) do
       {:ok, nil} ->
         turn_number = next_turn_number(rows)
 
-        with {:ok, _interaction} <- record_interaction(task_schema, interaction, turn_number) do
+        interactions =
+          if selected_skill,
+            do: [interaction, Interaction.SkillUsed.build(selected_skill)],
+            else: [interaction]
+
+        with :ok <- record_turn_interactions(task_schema, interactions, turn_number) do
           {:ok, turn_number}
         end
 
@@ -560,6 +588,15 @@ defmodule FrontmanServer.Tasks do
       {:error, reason} ->
         {:error, reason}
     end
+  end
+
+  defp record_turn_interactions(%TaskSchema{} = task_schema, interactions, turn_number) do
+    Enum.reduce_while(interactions, :ok, fn interaction, :ok ->
+      case record_interaction(task_schema, interaction, turn_number) do
+        {:ok, _interaction} -> {:cont, :ok}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
   end
 
   def agent_replied(scope, task_id, turn_number, content, metadata \\ %{})

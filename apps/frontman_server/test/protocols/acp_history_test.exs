@@ -35,6 +35,11 @@ defmodule FrontmanServer.Protocols.AcpHistoryTest do
     Interaction.AgentError => %{id: "t", error: "e"},
     Interaction.AgentPaused => %{id: "t", reason: "r", tool_name: "t", timeout_ms: 1000},
     Interaction.AgentRetry => %{id: "t", retried_error_id: "e"},
+    Interaction.SkillUsed => %{
+      id: "t",
+      skill_id: Ecto.UUID.generate(),
+      skill_name: "design_polish"
+    },
     Interaction.DiscoveredProjectRule => %{path: "/p", content: "c"},
     Interaction.DiscoveredProjectStructure => %{summary: "s"}
   }
@@ -154,6 +159,17 @@ defmodule FrontmanServer.Protocols.AcpHistoryTest do
         path: "/project/AGENTS.md",
         content: "# Rules",
         timestamp: DateTime.utc_now()
+      }
+
+      assert ACPHistory.to_history_items(interaction, @session_id) == []
+    end
+
+    test "SkillUsed" do
+      interaction = %Interaction.SkillUsed{
+        id: "skill-used-1",
+        timestamp: DateTime.utc_now(),
+        skill_id: Ecto.UUID.generate(),
+        skill_name: "design_polish"
       }
 
       assert ACPHistory.to_history_items(interaction, @session_id) == []

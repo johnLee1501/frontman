@@ -6,6 +6,7 @@ defmodule FrontmanServerWeb.TaskChannelTest do
   import FrontmanServer.Test.Fixtures.Tasks
 
   alias AgentClientProtocol.Content.{ContentItem, TextBlock}
+  alias FrontmanServer.Skills
   alias FrontmanServer.Tasks
   alias FrontmanServer.Workers.GenerateTitle
   alias FrontmanServerWeb.UserSocket
@@ -119,16 +120,13 @@ defmodule FrontmanServerWeb.TaskChannelTest do
     })
   end
 
-  # MCP tool definition used in tests that need a registered tool
-  @mcp_get_logs_tool %{
-    "name" => "get_logs",
-    "description" => "Retrieves server logs",
-    "inputSchema" => %{
-      "type" => "object",
-      "properties" => %{"tail" => %{"type" => "integer"}}
-    },
-    "visibleToAgent" => true
-  }
+  defp register_skill(scope) do
+    Skills.register(scope, %{
+      name: "design_polish",
+      description: "Improve visual quality.",
+      content: "Use hierarchy."
+    })
+  end
 
   describe "join task:<id>" do
     test "succeeds when task exists", %{scope: scope} do
@@ -223,6 +221,55 @@ defmodule FrontmanServerWeb.TaskChannelTest do
 
       assert response["error"]["message"] ==
                "text content block must include non-empty string text"
+    end
+
+    test "records selected skill from prompt metadata", %{
+      scope: scope,
+      socket: socket,
+      task_id: task_id
+    } do
+      complete_mcp_handshake(socket)
+      {:ok, skill} = register_skill(scope)
+
+      push(
+        socket,
+        "acp:message",
+        build_prompt_request(
+          _meta: %{
+            "model" => %{"provider" => "openrouter", "value" => "openai/gpt-5.5"},
+            "selectedServerSkillId" => skill.id
+          }
+        )
+      )
+
+      :sys.get_state(socket.channel_pid)
+
+      {:ok, task} = Tasks.get_task(scope, task_id)
+
+      assert Enum.any?(task.interactions, fn
+               %Interaction.SkillUsed{skill_id: skill_id} -> skill_id == skill.id
+               _interaction -> false
+             end)
+    end
+
+    test "returns invalid params when selected skill does not exist", %{socket: socket} do
+      complete_mcp_handshake(socket)
+
+      ref =
+        push(
+          socket,
+          "acp:message",
+          build_prompt_request(
+            _meta: %{
+              "model" => %{"provider" => "openrouter", "value" => "openai/gpt-5.5"},
+              "selectedServerSkillId" => Ecto.UUID.generate()
+            }
+          )
+        )
+
+      assert_reply(ref, :ok, %{"acp:message" => response})
+      assert response["error"]["code"] == JsonRpc.error_invalid_params()
+      assert response["error"]["message"] == "Selected skill not found"
     end
   end
 

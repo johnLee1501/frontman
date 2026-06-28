@@ -683,6 +683,7 @@ defmodule FrontmanServerWeb.TaskChannel do
                  task_id: task_id,
                  message: content_blocks,
                  model: model,
+                 selected_server_skill_id: meta["selectedServerSkillId"],
                  mcp_tools: socket.assigns.mcp_tools,
                  project_traits:
                    Frameworks.project_traits_from_meta(meta, socket.assigns.framework)
@@ -710,6 +711,18 @@ defmodule FrontmanServerWeb.TaskChannel do
 
             error_response =
               JsonRpc.error_response(id, JsonRpc.error_invalid_params(), message)
+
+            {:reply, {:ok, %{@acp_message => error_response}}, socket}
+
+          {:error, :skill_not_found} ->
+            Logger.error("Failed to add user message: selected skill not found")
+
+            error_response =
+              JsonRpc.error_response(
+                id,
+                JsonRpc.error_invalid_params(),
+                "Selected skill not found"
+              )
 
             {:reply, {:ok, %{@acp_message => error_response}}, socket}
 

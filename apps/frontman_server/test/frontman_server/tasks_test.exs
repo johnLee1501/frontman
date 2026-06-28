@@ -6,6 +6,7 @@ defmodule FrontmanServer.TasksTest do
 
   alias Ecto.Migration.Runner
   alias FrontmanServer.Repo.Migrations.{BackfillInteractionTurnNumbers, BackfillUserMessageModels}
+  alias FrontmanServer.Skills
   alias FrontmanServer.Tasks
   alias FrontmanServer.Tasks.Interaction
   alias FrontmanServer.Tasks.InteractionSchema
@@ -90,6 +91,50 @@ defmodule FrontmanServer.TasksTest do
   end
 
   describe "submit_user_message/2" do
+    test "records selected skill in the same turn as the user message", %{scope: scope} do
+      task_id = task_fixture(scope).id
+      {:ok, skill} = register_skill(scope)
+
+      assert {:ok, %Interaction.UserMessage{}, 1} =
+               Tasks.submit_user_message(
+                 scope,
+                 Map.merge(execution_request_fixture(), %{
+                   task_id: task_id,
+                   message: user_content("hello"),
+                   selected_server_skill_id: skill.id
+                 })
+               )
+
+      {:ok, task} = Tasks.get_task(scope, task_id)
+
+      assert [
+               %Interaction.UserMessage{},
+               %Interaction.SkillUsed{skill_id: skill_id, skill_name: "design_polish"}
+               | _rest
+             ] = task.interactions
+
+      assert skill_id == skill.id
+
+      assert [{Interaction.UserMessage, 1}, {Interaction.SkillUsed, 1} | _rest] =
+               db_type_turns(task_id)
+    end
+
+    test "rejects missing selected server skill without inserting a user message", %{scope: scope} do
+      task_id = task_fixture(scope).id
+
+      assert {:error, :skill_not_found} =
+               Tasks.submit_user_message(
+                 scope,
+                 Map.merge(execution_request_fixture(), %{
+                   task_id: task_id,
+                   message: user_content("hello"),
+                   selected_server_skill_id: Ecto.UUID.generate()
+                 })
+               )
+
+      assert {:ok, %{interactions: []}} = Tasks.get_task(scope, task_id)
+    end
+
     test "returns an error instead of raising when existing rows have invalid turn state", %{
       scope: scope
     } do
@@ -845,5 +890,13 @@ defmodule FrontmanServer.TasksTest do
     Tasks.resolve_tool_request(scope, task_id, tool_call_data, result, is_error,
       turn_number: turn_number
     )
+  end
+
+  defp register_skill(scope) do
+    Skills.register(scope, %{
+      name: "design_polish",
+      description: "Improve visual quality.",
+      content: "Use hierarchy."
+    })
   end
 end
