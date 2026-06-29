@@ -211,6 +211,8 @@ defmodule FrontmanServer.Tasks do
     record_interaction(task_schema, interaction, nil)
   end
 
+  defp record_interaction(%TaskSchema{}, nil, _turn_number), do: {:ok, nil}
+
   defp record_interaction(%TaskSchema{} = task_schema, interaction, turn_number) do
     Repo.transact(fn ->
       with {:ok, schema} <-
@@ -572,9 +574,10 @@ defmodule FrontmanServer.Tasks do
     case active_agent_run_turn_number(rows) do
       {:ok, nil} ->
         turn_number = next_turn_number(rows)
+        skill_used = if selected_skill, do: Interaction.SkillUsed.build(selected_skill)
 
         with {:ok, _user_message} <- record_interaction(task_schema, interaction, turn_number),
-             {:ok, _skill_used} <- record_selected_skill(task_schema, selected_skill, turn_number) do
+             {:ok, _skill_used} <- record_interaction(task_schema, skill_used, turn_number) do
           {:ok, turn_number}
         end
 
@@ -584,16 +587,6 @@ defmodule FrontmanServer.Tasks do
       {:error, reason} ->
         {:error, reason}
     end
-  end
-
-  defp record_selected_skill(_task_schema, nil, _turn_number), do: {:ok, nil}
-
-  defp record_selected_skill(%TaskSchema{} = task_schema, selected_skill, turn_number) do
-    record_interaction(
-      task_schema,
-      Interaction.SkillUsed.build(selected_skill),
-      turn_number
-    )
   end
 
   def agent_replied(scope, task_id, turn_number, content, metadata \\ %{})
