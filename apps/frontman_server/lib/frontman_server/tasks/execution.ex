@@ -152,21 +152,26 @@ defmodule FrontmanServer.Tasks.Execution do
   # --- Private ---
   defp prompt_messages(rows, turn_number)
        when is_list(rows) and is_integer(turn_number) and turn_number > 0 do
-    Enum.flat_map(rows, fn
-      %InteractionSchema{turn_number: row_turn} = row when row_turn < turn_number ->
-        row
-        |> row_to_messages()
-        |> Enum.map(&decay_images/1)
-
-      %InteractionSchema{turn_number: row_turn} = row when row_turn == turn_number ->
-        row_to_messages(row)
-    end)
+    rows
+    |> Enum.chunk_by(& &1.turn_number)
+    |> Enum.flat_map(&turn_rows_to_messages(&1, turn_number))
   end
 
-  defp row_to_messages(row) do
-    row
-    |> InteractionSchema.to_struct()
-    |> List.wrap()
+  defp turn_rows_to_messages([%InteractionSchema{turn_number: row_turn} | _] = rows, turn_number)
+       when row_turn < turn_number do
+    rows
+    |> rows_to_messages()
+    |> Enum.map(&decay_images/1)
+  end
+
+  defp turn_rows_to_messages([%InteractionSchema{turn_number: row_turn} | _] = rows, turn_number)
+       when row_turn == turn_number do
+    rows_to_messages(rows)
+  end
+
+  defp rows_to_messages(rows) do
+    rows
+    |> Enum.map(&InteractionSchema.to_struct/1)
     # FIXME(Danni) - why not get rid of swarm messages? lets it just work with reqllm messages
     |> Interaction.to_swarm_messages()
   end
