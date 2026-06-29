@@ -573,12 +573,8 @@ defmodule FrontmanServer.Tasks do
       {:ok, nil} ->
         turn_number = next_turn_number(rows)
 
-        interactions =
-          if selected_skill,
-            do: [interaction, Interaction.SkillUsed.build(selected_skill)],
-            else: [interaction]
-
-        with :ok <- record_turn_interactions(task_schema, interactions, turn_number) do
+        with {:ok, _user_message} <- record_interaction(task_schema, interaction, turn_number),
+             {:ok, _skill_used} <- record_selected_skill(task_schema, selected_skill, turn_number) do
           {:ok, turn_number}
         end
 
@@ -590,13 +586,14 @@ defmodule FrontmanServer.Tasks do
     end
   end
 
-  defp record_turn_interactions(%TaskSchema{} = task_schema, interactions, turn_number) do
-    Enum.reduce_while(interactions, :ok, fn interaction, :ok ->
-      case record_interaction(task_schema, interaction, turn_number) do
-        {:ok, _interaction} -> {:cont, :ok}
-        {:error, reason} -> {:halt, {:error, reason}}
-      end
-    end)
+  defp record_selected_skill(_task_schema, nil, _turn_number), do: {:ok, nil}
+
+  defp record_selected_skill(%TaskSchema{} = task_schema, selected_skill, turn_number) do
+    record_interaction(
+      task_schema,
+      Interaction.SkillUsed.build(selected_skill),
+      turn_number
+    )
   end
 
   def agent_replied(scope, task_id, turn_number, content, metadata \\ %{})
