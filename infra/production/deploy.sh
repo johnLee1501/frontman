@@ -7,9 +7,9 @@
 #   2. Atomic symlink swap
 #   3. Run database migrations
 #   4. Restart inactive slot's systemd service
-#   5. Readiness check loop
+#   5. Health check loop
 #   6. Switch Caddy upstream (zero-downtime reload)
-#   7. Wait for old slot executions to drain, then stop old slot
+#   7. Wait for old slot executions to finish, then stop old slot
 #
 # Usage: deploy.sh <path-to-release.tar.gz>
 #
@@ -21,9 +21,9 @@ set -euo pipefail
 APP_NAME="frontman_server"
 DEPLOY_ROOT="/opt/frontman"
 DOMAIN="api.frontman.sh"
-READY_PATH="/ready"
-READY_TIMEOUT="${READY_TIMEOUT:-30}"
-READY_INTERVAL="${READY_INTERVAL:-2}"
+HEALTH_PATH="/health"
+HEALTH_TIMEOUT=30
+HEALTH_INTERVAL=2
 DRAIN_TIMEOUT="${DRAIN_TIMEOUT:-300}"
 DRAIN_INTERVAL="${DRAIN_INTERVAL:-5}"
 KEEP_RELEASES=3
@@ -60,30 +60,18 @@ echo "Deploying to:  ${INACTIVE_SLOT} (port ${INACTIVE_PORT})"
 echo ""
 
 active_execution_count() {
-  if ! count=$(slot_rpc "${ACTIVE_SLOT}" "FrontmanServer.Drain.status().active_executions"); then
-    echo "  WARNING: ${ACTIVE_SLOT} release does not support drain status; skipping active execution wait." >&2
+  if ! count=$(
+    set -a
+    source "${DEPLOY_ROOT}/${ACTIVE_SLOT}/env"
+    set +a
+    "${DEPLOY_ROOT}/${ACTIVE_SLOT}/current/bin/${APP_NAME}" rpc \
+      "SwarmAi.active_count(FrontmanServer.AgentRuntime)"
+  ); then
+    echo "  WARNING: Could not read active execution count from ${ACTIVE_SLOT}; skipping wait." >&2
     count=0
   fi
 
   echo "${count}"
-}
-
-slot_rpc() {
-  local slot="$1"
-  local expression="$2"
-
-  (
-    set -a
-    source "${DEPLOY_ROOT}/${slot}/env"
-    set +a
-    "${DEPLOY_ROOT}/${slot}/current/bin/${APP_NAME}" rpc "${expression}"
-  )
-}
-
-start_active_draining() {
-  if ! slot_rpc "${ACTIVE_SLOT}" "FrontmanServer.Drain.start_draining()"; then
-    echo "WARNING: ${ACTIVE_SLOT} release does not support drain RPC; continuing without readiness flip."
-  fi
 }
 
 # --- Extract release to inactive slot ---
@@ -113,24 +101,24 @@ echo "Migrations complete."
 echo ">>> Starting ${INACTIVE_SLOT} slot..."
 sudo /usr/bin/systemctl restart "frontman-${INACTIVE_SLOT}"
 
-# --- Readiness check loop ---
-echo ">>> Waiting for ${INACTIVE_SLOT} to become ready (port ${INACTIVE_PORT})..."
+# --- Health check loop ---
+echo ">>> Waiting for ${INACTIVE_SLOT} to become healthy (port ${INACTIVE_PORT})..."
 ELAPSED=0
-READY=false
+HEALTHY=false
 
-while [ "${ELAPSED}" -lt "${READY_TIMEOUT}" ]; do
-  if curl -sf "http://localhost:${INACTIVE_PORT}${READY_PATH}" > /dev/null 2>&1; then
-    READY=true
+while [ "${ELAPSED}" -lt "${HEALTH_TIMEOUT}" ]; do
+  if curl -sf "http://localhost:${INACTIVE_PORT}${HEALTH_PATH}" > /dev/null 2>&1; then
+    HEALTHY=true
     break
   fi
-  sleep "${READY_INTERVAL}"
-  ELAPSED=$((ELAPSED + READY_INTERVAL))
-  echo "  Waiting... (${ELAPSED}s / ${READY_TIMEOUT}s)"
+  sleep "${HEALTH_INTERVAL}"
+  ELAPSED=$((ELAPSED + HEALTH_INTERVAL))
+  echo "  Waiting... (${ELAPSED}s / ${HEALTH_TIMEOUT}s)"
 done
 
-if [ "${READY}" = false ]; then
+if [ "${HEALTHY}" = false ]; then
   echo ""
-  echo "FATAL: ${INACTIVE_SLOT} failed readiness check after ${READY_TIMEOUT}s!"
+  echo "FATAL: ${INACTIVE_SLOT} failed health check after ${HEALTH_TIMEOUT}s!"
   echo "Stopping ${INACTIVE_SLOT}, keeping ${ACTIVE_SLOT} active."
   echo ""
   echo "Check logs: journalctl -u frontman-${INACTIVE_SLOT} -n 50"
@@ -138,12 +126,8 @@ if [ "${READY}" = false ]; then
   exit 1
 fi
 
-echo "${INACTIVE_SLOT} is ready!"
+echo "${INACTIVE_SLOT} is healthy!"
 echo ""
-
-# --- Mark active slot draining before routing new traffic away ---
-echo ">>> Marking ${ACTIVE_SLOT} slot draining..."
-start_active_draining
 
 # --- Switch Caddy to new slot ---
 echo ">>> Switching Caddy to ${INACTIVE_SLOT} (port ${INACTIVE_PORT})..."

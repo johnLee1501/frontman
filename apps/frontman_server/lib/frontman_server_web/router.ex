@@ -52,12 +52,6 @@ defmodule FrontmanServerWeb.Router do
     get("/ready", HealthController, :ready)
   end
 
-  scope "/", FrontmanServerWeb do
-    pipe_through(:api)
-
-    get("/ready", HealthController, :ready)
-  end
-
   ## Authentication routes
 
   # OAuth - unauthenticated (sign in with provider)

@@ -27,7 +27,6 @@ defmodule FrontmanServer do
     Mailer,
     Release,
     ChangesetSanitizer,
-    Drain,
     Encrypted.Binary,
     {Tools, []},
     Observability.ConsoleHandler,
