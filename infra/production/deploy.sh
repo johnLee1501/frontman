@@ -60,8 +60,30 @@ echo "Deploying to:  ${INACTIVE_SLOT} (port ${INACTIVE_PORT})"
 echo ""
 
 active_execution_count() {
-  "${DEPLOY_ROOT}/${ACTIVE_SLOT}/current/bin/${APP_NAME}" rpc \
-    "FrontmanServer.Drain.status().active_executions"
+  if ! count=$(slot_rpc "${ACTIVE_SLOT}" "FrontmanServer.Drain.status().active_executions"); then
+    echo "  WARNING: ${ACTIVE_SLOT} release does not support drain status; skipping active execution wait." >&2
+    count=0
+  fi
+
+  echo "${count}"
+}
+
+slot_rpc() {
+  local slot="$1"
+  local expression="$2"
+
+  (
+    set -a
+    source "${DEPLOY_ROOT}/${slot}/env"
+    set +a
+    "${DEPLOY_ROOT}/${slot}/current/bin/${APP_NAME}" rpc "${expression}"
+  )
+}
+
+start_active_draining() {
+  if ! slot_rpc "${ACTIVE_SLOT}" "FrontmanServer.Drain.start_draining()"; then
+    echo "WARNING: ${ACTIVE_SLOT} release does not support drain RPC; continuing without readiness flip."
+  fi
 }
 
 # --- Extract release to inactive slot ---
@@ -79,10 +101,12 @@ mv -T "${DEPLOY_ROOT}/${INACTIVE_SLOT}/current.tmp" "${DEPLOY_ROOT}/${INACTIVE_S
 
 # --- Run database migrations ---
 echo ">>> Running database migrations..."
-set -a
-source "${DEPLOY_ROOT}/${INACTIVE_SLOT}/env"
-set +a
-"${DEPLOY_ROOT}/${INACTIVE_SLOT}/current/bin/migrate"
+(
+  set -a
+  source "${DEPLOY_ROOT}/${INACTIVE_SLOT}/env"
+  set +a
+  "${DEPLOY_ROOT}/${INACTIVE_SLOT}/current/bin/migrate"
+)
 echo "Migrations complete."
 
 # --- Restart inactive slot ---
@@ -119,7 +143,7 @@ echo ""
 
 # --- Mark active slot draining before routing new traffic away ---
 echo ">>> Marking ${ACTIVE_SLOT} slot draining..."
-"${DEPLOY_ROOT}/${ACTIVE_SLOT}/current/bin/${APP_NAME}" rpc "FrontmanServer.Drain.start_draining()"
+start_active_draining
 
 # --- Switch Caddy to new slot ---
 echo ">>> Switching Caddy to ${INACTIVE_SLOT} (port ${INACTIVE_PORT})..."
