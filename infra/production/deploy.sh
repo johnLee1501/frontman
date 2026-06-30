@@ -7,9 +7,9 @@
 #   2. Atomic symlink swap
 #   3. Run database migrations
 #   4. Restart inactive slot's systemd service
-#   5. Health check loop
+#   5. Readiness check loop
 #   6. Switch Caddy upstream (zero-downtime reload)
-#   7. Stop old slot
+#   7. Wait for old slot executions to drain, then stop old slot
 #
 # Usage: deploy.sh <path-to-release.tar.gz>
 #
@@ -21,9 +21,11 @@ set -euo pipefail
 APP_NAME="frontman_server"
 DEPLOY_ROOT="/opt/frontman"
 DOMAIN="api.frontman.sh"
-HEALTH_PATH="/health"
-HEALTH_TIMEOUT=30
-HEALTH_INTERVAL=2
+READY_PATH="/ready"
+READY_TIMEOUT="${READY_TIMEOUT:-30}"
+READY_INTERVAL="${READY_INTERVAL:-2}"
+DRAIN_TIMEOUT="${DRAIN_TIMEOUT:-300}"
+DRAIN_INTERVAL="${DRAIN_INTERVAL:-5}"
 KEEP_RELEASES=3
 
 # --- Validate arguments ---
@@ -57,6 +59,11 @@ echo "Active slot:   ${ACTIVE_SLOT}"
 echo "Deploying to:  ${INACTIVE_SLOT} (port ${INACTIVE_PORT})"
 echo ""
 
+active_execution_count() {
+  "${DEPLOY_ROOT}/${ACTIVE_SLOT}/current/bin/${APP_NAME}" rpc \
+    "FrontmanServer.Drain.status().active_executions"
+}
+
 # --- Extract release to inactive slot ---
 TIMESTAMP=$(date +%Y%m%d%H%M%S)
 RELEASE_DIR="${DEPLOY_ROOT}/${INACTIVE_SLOT}/releases/${TIMESTAMP}"
@@ -82,24 +89,24 @@ echo "Migrations complete."
 echo ">>> Starting ${INACTIVE_SLOT} slot..."
 sudo /usr/bin/systemctl restart "frontman-${INACTIVE_SLOT}"
 
-# --- Health check loop ---
-echo ">>> Waiting for ${INACTIVE_SLOT} to become healthy (port ${INACTIVE_PORT})..."
+# --- Readiness check loop ---
+echo ">>> Waiting for ${INACTIVE_SLOT} to become ready (port ${INACTIVE_PORT})..."
 ELAPSED=0
-HEALTHY=false
+READY=false
 
-while [ "${ELAPSED}" -lt "${HEALTH_TIMEOUT}" ]; do
-  if curl -sf "http://localhost:${INACTIVE_PORT}${HEALTH_PATH}" > /dev/null 2>&1; then
-    HEALTHY=true
+while [ "${ELAPSED}" -lt "${READY_TIMEOUT}" ]; do
+  if curl -sf "http://localhost:${INACTIVE_PORT}${READY_PATH}" > /dev/null 2>&1; then
+    READY=true
     break
   fi
-  sleep "${HEALTH_INTERVAL}"
-  ELAPSED=$((ELAPSED + HEALTH_INTERVAL))
-  echo "  Waiting... (${ELAPSED}s / ${HEALTH_TIMEOUT}s)"
+  sleep "${READY_INTERVAL}"
+  ELAPSED=$((ELAPSED + READY_INTERVAL))
+  echo "  Waiting... (${ELAPSED}s / ${READY_TIMEOUT}s)"
 done
 
-if [ "${HEALTHY}" = false ]; then
+if [ "${READY}" = false ]; then
   echo ""
-  echo "FATAL: ${INACTIVE_SLOT} failed health check after ${HEALTH_TIMEOUT}s!"
+  echo "FATAL: ${INACTIVE_SLOT} failed readiness check after ${READY_TIMEOUT}s!"
   echo "Stopping ${INACTIVE_SLOT}, keeping ${ACTIVE_SLOT} active."
   echo ""
   echo "Check logs: journalctl -u frontman-${INACTIVE_SLOT} -n 50"
@@ -107,8 +114,12 @@ if [ "${HEALTHY}" = false ]; then
   exit 1
 fi
 
-echo "${INACTIVE_SLOT} is healthy!"
+echo "${INACTIVE_SLOT} is ready!"
 echo ""
+
+# --- Mark active slot draining before routing new traffic away ---
+echo ">>> Marking ${ACTIVE_SLOT} slot draining..."
+"${DEPLOY_ROOT}/${ACTIVE_SLOT}/current/bin/${APP_NAME}" rpc "FrontmanServer.Drain.start_draining()"
 
 # --- Switch Caddy to new slot ---
 echo ">>> Switching Caddy to ${INACTIVE_SLOT} (port ${INACTIVE_PORT})..."
@@ -125,9 +136,31 @@ echo "Caddy reloaded. Traffic now routed to ${INACTIVE_SLOT}."
 echo "${INACTIVE_SLOT}" > "${DEPLOY_ROOT}/active_slot"
 "${DEPLOY_ROOT}/monitoring/update-active-slot.sh" || true
 
-# --- Stop old slot (after brief drain period) ---
+# --- Stop old slot after active executions drain or timeout ---
 echo ">>> Draining old slot (${ACTIVE_SLOT})..."
-sleep 5
+DRAIN_ELAPSED=0
+DRAIN_COMPLETE=false
+
+while [ "${DRAIN_ELAPSED}" -lt "${DRAIN_TIMEOUT}" ]; do
+  ACTIVE_EXECUTIONS=$(active_execution_count)
+  echo "  Active executions: ${ACTIVE_EXECUTIONS} (${DRAIN_ELAPSED}s / ${DRAIN_TIMEOUT}s)"
+
+  if [ "${ACTIVE_EXECUTIONS}" -eq 0 ]; then
+    DRAIN_COMPLETE=true
+    break
+  fi
+
+  sleep "${DRAIN_INTERVAL}"
+  DRAIN_ELAPSED=$((DRAIN_ELAPSED + DRAIN_INTERVAL))
+done
+
+if [ "${DRAIN_COMPLETE}" = true ]; then
+  echo "Drain complete after ${DRAIN_ELAPSED}s."
+else
+  ACTIVE_EXECUTIONS=$(active_execution_count)
+  echo "Drain timeout after ${DRAIN_TIMEOUT}s; stopping ${ACTIVE_SLOT} with ${ACTIVE_EXECUTIONS} active executions remaining."
+fi
+
 sudo /usr/bin/systemctl stop "frontman-${ACTIVE_SLOT}"
 echo "Old slot stopped."
 

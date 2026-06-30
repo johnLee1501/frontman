@@ -12,9 +12,9 @@ set -euo pipefail
 # --- Configuration ---
 DEPLOY_ROOT="/opt/frontman"
 DOMAIN="api.frontman.sh"
-HEALTH_PATH="/health"
-HEALTH_TIMEOUT=30
-HEALTH_INTERVAL=2
+READY_PATH="/ready"
+READY_TIMEOUT=30
+READY_INTERVAL=2
 
 echo "=== Frontman Rollback ==="
 
@@ -44,29 +44,29 @@ fi
 echo ">>> Starting ${ROLLBACK_SLOT} slot..."
 sudo /usr/bin/systemctl start "frontman-${ROLLBACK_SLOT}" 2>/dev/null || true
 
-# --- Health check ---
-echo ">>> Waiting for ${ROLLBACK_SLOT} to become healthy..."
+# --- Readiness check ---
+echo ">>> Waiting for ${ROLLBACK_SLOT} to become ready..."
 ELAPSED=0
-HEALTHY=false
+READY=false
 
-while [ "${ELAPSED}" -lt "${HEALTH_TIMEOUT}" ]; do
-  if curl -sf "http://localhost:${ROLLBACK_PORT}${HEALTH_PATH}" > /dev/null 2>&1; then
-    HEALTHY=true
+while [ "${ELAPSED}" -lt "${READY_TIMEOUT}" ]; do
+  if curl -sf "http://localhost:${ROLLBACK_PORT}${READY_PATH}" > /dev/null 2>&1; then
+    READY=true
     break
   fi
-  sleep "${HEALTH_INTERVAL}"
-  ELAPSED=$((ELAPSED + HEALTH_INTERVAL))
-  echo "  Waiting... (${ELAPSED}s / ${HEALTH_TIMEOUT}s)"
+  sleep "${READY_INTERVAL}"
+  ELAPSED=$((ELAPSED + READY_INTERVAL))
+  echo "  Waiting... (${ELAPSED}s / ${READY_TIMEOUT}s)"
 done
 
-if [ "${HEALTHY}" = false ]; then
+if [ "${READY}" = false ]; then
   echo ""
-  echo "FATAL: ${ROLLBACK_SLOT} failed health check. Cannot rollback."
+  echo "FATAL: ${ROLLBACK_SLOT} failed readiness check. Cannot rollback."
   echo "Check logs: journalctl -u frontman-${ROLLBACK_SLOT} -n 50"
   exit 1
 fi
 
-echo "${ROLLBACK_SLOT} is healthy!"
+echo "${ROLLBACK_SLOT} is ready!"
 
 # --- Switch Caddy ---
 echo ">>> Switching Caddy to ${ROLLBACK_SLOT} (port ${ROLLBACK_PORT})..."
